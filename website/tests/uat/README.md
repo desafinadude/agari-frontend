@@ -134,7 +134,10 @@ A headed run that is easy to follow on screen:
 - whenever a test uses an email (sign-in links, invitations, the email-change
   confirmation), the message opens in Mailpit in a new tab for 3 seconds
   before the test follows its link;
-- test timeouts are three times longer, so the slower run does not fail.
+- test timeouts are three times longer, so the slower run does not fail;
+- each account has its own window, and the window the test is acting in is
+  brought to the front before each action, so the activity is never hidden
+  behind another window.
 
 Tune it with `AGARI_UAT_SLOWMO=<ms>` and `AGARI_UAT_DEMO_MAIL_MS=<ms>`.
 Normal runs (`yarn test:uat`, check-all) are unaffected.

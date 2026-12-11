@@ -87,13 +87,54 @@ export async function step(title: string): Promise<void> {
 export async function showEmail(page: Page, messageId: string | undefined): Promise<void> {
   if (!DEMO || !messageId) return
   const tab = await page.context().newPage()
+  keepActiveWindowInFront(tab)
   try {
     await tab.goto(`${MAILPIT_URL}/view/${messageId}`)
     await tab.waitForTimeout(DEMO_MAIL_PAUSE)
   } finally {
     await tab.close()
+    frontPage = page
     await page.bringToFront()
   }
+}
+
+/**
+ * Demo mode only: each persona has its own browser window, and Playwright does
+ * not raise a window when it acts in it, so the action can happen behind
+ * another window. Before every page action, bring that page's window to the
+ * front if it is not already there. Patched once, on the shared prototypes, so
+ * it covers persona pages and pages a test opens itself.
+ */
+let frontPage: Page | undefined
+const FRONT_PAGE_METHODS = ['goto', 'reload', 'goBack', 'goForward']
+const FRONT_LOCATOR_METHODS = [
+  'click', 'dblclick', 'tap', 'hover', 'fill', 'clear', 'press', 'pressSequentially', 'type',
+  'check', 'uncheck', 'setChecked', 'selectOption', 'setInputFiles', 'dragTo', 'focus',
+]
+let frontPatched = false
+
+async function raise(page: Page): Promise<void> {
+  if (frontPage === page || page.isClosed()) return
+  frontPage = page
+  await page.bringToFront().catch(() => {})
+}
+
+function patchFront(proto: any, methods: string[], pageOf: (self: any) => Page): void {
+  for (const name of methods) {
+    const original = proto[name]
+    if (typeof original !== 'function') continue
+    proto[name] = async function (this: any, ...args: unknown[]) {
+      await raise(pageOf(this))
+      return original.apply(this, args)
+    }
+  }
+}
+
+function keepActiveWindowInFront(page: Page): void {
+  if (!DEMO || frontPatched) return
+  frontPatched = true
+  patchFront(Object.getPrototypeOf(page), FRONT_PAGE_METHODS, (self) => self)
+  patchFront(Object.getPrototypeOf(page.locator('body')), FRONT_LOCATOR_METHODS, (self) => self.page())
 }
 
 const AUTH_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '.auth')
@@ -438,6 +479,7 @@ async function openPersona(
   CONTEXT_STORAGE.set(context, file)
 
   const page = await context.newPage()
+  keepActiveWindowInFront(page)
   if (!reusable) {
     try {
       await loginViaMagicLink(page, UAT_EMAILS[key])
@@ -481,8 +523,14 @@ export const test = base.extend<Record<PersonaName, PersonaFixture> & { demoTime
   // Demo mode: specs that call test.setTimeout(n) get n x DEMO_TIMEOUT_FACTOR,
   // so the slowed-down run does not trip their limits. Normal runs: untouched.
   demoTimeouts: [
-    async ({}, use, testInfo) => {
+    async ({ browser }, use, testInfo) => {
       if (DEMO) {
+        if (!frontPatched) {
+          // Patch once, before any test opens its own windows.
+          const probe = await browser.newContext()
+          keepActiveWindowInFront(await probe.newPage())
+          await probe.close()
+        }
         const setTimeout = testInfo.setTimeout.bind(testInfo)
         testInfo.setTimeout = (ms: number) => setTimeout(ms === 0 ? 0 : ms * DEMO_TIMEOUT_FACTOR)
       }
